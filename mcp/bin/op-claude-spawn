@@ -116,9 +116,15 @@ fi
 mkdir -p "$CACHE"
 ABS_PROMPT="$CACHE/$ID.prompt.md"
 
-# DESC = a 2-4 word summary (from HEADLINE, computed above). The tmux window is named
+# DESC = as many whole words of HEADLINE as fit in 40 chars. The tmux window is named
 # "<id>: <desc>" (e.g. "c1337: agent-skills dashboard") so sessions are easy to navigate.
-DESC=$(printf '%s' "$HEADLINE" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -d' ' -f1-4 | cut -c1-40 | sed -E 's/ +$//')
+# The full headline is kept on the window as @title for pickers that have room for it.
+DESC=$(printf '%s' "$HEADLINE" | tr '\n' ' ' | awk -v max=40 '{
+  s = ""
+  for (i = 1; i <= NF; i++) { c = (s == "" ? $i : s " " $i); if (length(c) > max) break; s = c }
+  if (s == "" && NF) s = substr($1, 1, max)
+  print s
+}')
 if [ -n "$DESC" ]; then WNAME="$ID: $DESC"; else WNAME="$ID"; fi
 
 # Fixed claude session id → deterministic transcript path (~/.claude/projects/<enc-cwd>/<uuid>.jsonl),
@@ -171,7 +177,8 @@ else
 fi
 
 # OP_VAULT rides into the window so the summarize hook can find Sessions/ on any machine.
-tmux new-window -t "$TMUX_SESSION" -n "$WNAME" -c "$DIR" -e "OP_VAULT=$PWD" "$RUN"
+WID=$(tmux new-window -P -F '#{window_id}' -t "$TMUX_SESSION" -n "$WNAME" -c "$DIR" -e "OP_VAULT=$PWD" "$RUN")
+[ -n "$HEADLINE" ] && tmux set-option -w -t "$WID" @title "$ID: $(printf '%s' "$HEADLINE" | tr '\n' ' ')"
 
 # Detached watcher: flips the bullet [/] -> [x] when this session's process exits (any exit path).
 # Marker is the distinctive [[<id>]] wikilink that appears on the session line in the note.
