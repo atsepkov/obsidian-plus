@@ -1,7 +1,8 @@
 import {
     App, EventRef, FuzzySuggestModal, MarkdownRenderer, MarkdownView,
-  Menu, prepareFuzzySearch, FuzzyMatch, ListItemCache, TagCache, TFile, setIcon
+  Menu, Notice, prepareFuzzySearch, FuzzyMatch, ListItemCache, TagCache, TFile, setIcon
 } from "obsidian";
+import { findSameNameRoots, mergeThreads, rootDate } from "./threadMerge";
 import type ObsidianPlus from "./main";
 import {
   loadTreeOfThought,
@@ -620,7 +621,10 @@ function escapeCssIdentifier(value: string): string {
         };
         feed();                            // start first slice
 
-        return [];                         // initial call returns nothing
+        // feed() runs the first chunk synchronously, so a tag with <=50 bullets is already
+        // complete here. Returning [] dropped it: onReady fired re-entrantly inside the
+        // caller and its refresh was overwritten by this empty result.
+        return cache[key];
     }
   
   /* ------------------------------------------------------------------ */
@@ -3657,6 +3661,59 @@ function escapeCssIdentifier(value: string): string {
             });
           }
         }
+
+        this.renderThreadMergeOffer(container, cacheList, task);
+    }
+
+    /**
+     * Offers to fold same-named roots ("#1-1 Mitch" started fresh on several dates) into
+     * one thread rooted at the earliest. Shown only when there is something to merge.
+     */
+    private renderThreadMergeOffer(container: HTMLElement, entries: TaskEntry[], task: TaskEntry) {
+        const roots = findSameNameRoots(entries, task);
+        if (roots.length < 2) {
+          return;
+        }
+
+        const canonicalDate = rootDate(roots[0]);
+        const others = roots.length - 1;
+
+        container.createEl("hr", { cls: "tree-of-thought__divider" });
+        const section = container.createDiv({ cls: "tree-of-thought__section tree-of-thought__merge" });
+        section.createDiv({ cls: "tree-of-thought__meta" }).createSpan({
+          text: `${others} other ${others === 1 ? "thread has" : "threads have"} this name`,
+          cls: "tree-of-thought__label"
+        });
+        section.createDiv({
+          cls: "tree-of-thought__merge-dates",
+          text: `Started on ${roots.map(rootDate).join(", ")}. Merging keeps ${canonicalDate} as the root and turns the others into its continuations.`
+        });
+
+        const label = `Merge into ${canonicalDate}`;
+        const button = section.createEl("button", { text: label, cls: "mod-cta" });
+        button.addEventListener("click", async evt => {
+          evt.preventDefault();
+          evt.stopPropagation();
+          button.disabled = true;
+          button.setText("Merging…");
+          try {
+            const result = await mergeThreads(this.app, roots);
+            invalidateTaskCache();
+            const skipped = result.skipped.length ? `, skipped ${result.skipped.length} (see console)` : "";
+            if (result.skipped.length) {
+              console.warn("[ThreadMerge] skipped roots whose line changed since the scan", result.skipped);
+            }
+            new Notice(
+              `Merged ${result.rootsMerged} thread(s) into ${canonicalDate}; repointed ${result.continuationsRepointed} continuation(s)${skipped}.`
+            );
+            this.close();
+          } catch (error) {
+            console.error("[ThreadMerge] merge failed", error);
+            new Notice(`Merge failed: ${(error as Error)?.message ?? error}`);
+            button.disabled = false;
+            button.setText(label);
+          }
+        });
     }
 
     private handleThoughtExpandClick(evt: MouseEvent, container: HTMLElement) {

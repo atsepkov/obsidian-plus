@@ -1451,8 +1451,11 @@ export default class ObsidianPlus extends Plugin {
                                 const codeRanges = getInlineCodeRanges(afterBullet);
                                 let colonIndex = -1;
 
+                                // A subject colon is followed by whitespace or end-of-line; skip
+                                // colons glued to the next char (http://, 8:45AM).
                                 for (let j = 0; j < afterBullet.length; j++) {
-                                        if (!isInRanges(j, codeRanges) && afterBullet[j] === ':') {
+                                        const next = afterBullet[j + 1];
+                                        if (!isInRanges(j, codeRanges) && afterBullet[j] === ':' && (next === undefined || /\s/.test(next))) {
                                                 colonIndex = j;
                                                 break;
                                         }
