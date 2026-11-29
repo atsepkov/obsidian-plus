@@ -2829,14 +2829,29 @@ export default class ObsidianPlus extends Plugin {
                 }
         }
 
+        /**
+         * Shows `status` on a rendered checkbox the way Obsidian renders `- [c]` itself: any
+         * non-space status is checked, and `data-task` carries the character. Themes style
+         * alternative statuses with selectors like `input[data-task="/"]:checked`, so leaving
+         * `[/]` unchecked (or indeterminate) drew it as an empty `[ ]`.
+         */
         applyStatusToCheckbox(element: HTMLInputElement, status: TaskStatusChar): void {
                 if (!element) return;
+                const checked = status !== ' ';
                 element.dataset.task = status;
                 element.setAttribute('data-task', status);
-                element.checked = status === 'x';
-                element.indeterminate = status === '/';
-                const aria = status === 'x' ? 'true' : status === '/' ? 'mixed' : 'false';
+                element.checked = checked;
+                element.indeterminate = false;
+                const aria = status === 'x' ? 'true' : status === '/' ? 'mixed' : checked ? 'true' : 'false';
                 element.setAttribute('aria-checked', aria);
+
+                // The list item carries the status too (`li[data-task="/"] > input:checked`,
+                // `.is-checked`); keep it in step after a click cycles the status.
+                const item = element.closest('li');
+                if (item) {
+                        item.setAttribute('data-task', status);
+                        item.classList.toggle('is-checked', checked);
+                }
         }
 
         async changeTaskStatus(task: Task, status: string): void {
