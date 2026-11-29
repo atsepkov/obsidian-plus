@@ -210,6 +210,27 @@ input[data-task="-"] {
     white-space: normal;
 }
 
+/* Where a deep match is filed: the lines between the result and the matched line. */
+.modal-container .suggestion-item .op-match-trail {
+    margin-top: 2px;
+    margin-left: 1.25em;
+    font-size: var(--font-ui-smaller);
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The passage in a linked section that supplied a matching word. */
+.modal-container .suggestion-item .op-match-linked {
+    margin: 2px 0 0 2.5em;
+    padding-left: 0.6em;
+    border-left: 2px solid var(--background-modifier-border);
+    font-size: var(--font-ui-smaller);
+    color: var(--text-muted);
+    white-space: normal;
+}
+
 .modal-container .prompt .suggestion-item.tree-of-thought__container {
     display: flex;
     flex-direction: column;

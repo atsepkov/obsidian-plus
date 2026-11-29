@@ -13,6 +13,9 @@ import {
   type TaskContextSnapshot,
   type ThoughtOriginSection
 } from "./treeOfThought";
+import { matchOutline, tokenize, excerptAround, QUALITY, type OutlineMatch, type MatchOptions } from "./searchMatch";
+import { LinkedTextResolver, parseAnchoredLinks, normalizeHeading } from "./linkedText";
+import { SectionIndex } from "./sectionIndex";
 import { ExpandMode, TaskStatusChar, isActiveStatus, normalizeStatusChar, parseExpandFilter, parseStatusFilter, resolveExpandAlias, resolveStatusAlias } from "./statusFilters";
 import { buildStitchLink, ensureBlockIdAt } from "./blockRef";
 import { parseTagViewDefaults, type TagSortMode } from "./tagViewDefaults";
@@ -35,6 +38,26 @@ export interface TaskEntry {
   /** Carried through from the underlying list item; used to locate ancestors. */
   position?: { start: { line: number; col: number }; end?: { line: number; col: number } };
   searchChildren?: string[];
+  /** Depth of each entry in `lines` (root is 0), so the matcher can walk the outline. */
+  lineDepths?: number[];
+  /** Note line (0-based) of each entry in `lines`, or -1 when unknown. */
+  lineNumbers?: number[];
+  /**
+   * Lowercased text of the section or block each line links to (`[[#Heading]]`,
+   * `[[Note#Heading]]`, `[[Note#^id]]`), filled in the background by linkedText.ts.
+   */
+  linkedTexts?: (string | null)[];
+  /** Lowercased `linkedTexts`, rebuilt when the resolver swaps that array. */
+  searchLinked?: (string | null)[];
+  searchLinkedSource?: (string | null)[];
+  /** All of the entry's lowercased text in one string, for a cheap first-pass reject. */
+  searchBlob?: string;
+  /** A heading section rather than a bullet (sectionIndex.ts): root is the heading. */
+  isSection?: boolean;
+  /** Parent headings of a section, outermost first. */
+  headingTrail?: string[];
+  /** A section's text as written, without the heading, for copying. */
+  sectionBody?: string;
 }
 
 export interface ThoughtTaskHint {
@@ -43,6 +66,18 @@ export interface ThoughtTaskHint {
   blockId?: string | null;
   text?: string | null;
 }
+
+/** A task-mode result: the entry, the line shown under it, and why it matched. */
+type GlobalSuggestion = FuzzyMatch<TaskEntry> & {
+  /** ranking score; FuzzyMatch only carries one inside `match` */
+  score: number;
+  matchLine?: string;
+  /** index into `item.lines` of `matchLine` */
+  matchIndex?: number;
+  /** some query word was found only in the section or block that line links to */
+  matchViaLink?: boolean;
+  sourceIdx: number;
+};
 
 interface SuggestionPreviewMetadata {
   item: FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx?: number };
@@ -107,18 +142,32 @@ function escapeCssIdentifier(value: string): string {
         for (const file of cachedFiles) {
             const fileCache = cache.getFileCache(file);
             const tags = fileCache?.tags as TagCache[] | undefined;
-            const listItems = fileCache?.listItems as ListItemCache[] | undefined;
+            const listItems = (fileCache?.listItems ?? []) as ListItemCache[];
 
-            if (!tags?.length || !listItems?.length) continue;
+            if (!tags?.length) continue;
 
             const listItemsByLine = new Map<number, ListItemCache>();
             for (const item of listItems) {
                 listItemsByLine.set(item.position.start.line, item);
             }
+            // A heading that opens with a tag (`#### #reply …`) files its section under
+            // that tag, the same way a tagged bullet does (sectionIndex.ts).
+            const headingLevelByLine = new Map<number, number>();
+            for (const heading of fileCache?.headings ?? []) {
+                headingLevelByLine.set(heading.position.start.line, heading.level);
+            }
 
             for (const tag of tags) {
                 const line = tag.position?.start?.line;
                 if (line == null) continue;
+
+                const headingLevel = headingLevelByLine.get(line);
+                if (headingLevel != null) {
+                    if (tag.position.start.col === headingLevel + 1) {
+                        counts.set(tag.tag, (counts.get(tag.tag) ?? 0) + 1);
+                    }
+                    continue;
+                }
 
                 const listItem = listItemsByLine.get(line);
                 if (!listItem) continue;
@@ -394,6 +443,16 @@ function escapeCssIdentifier(value: string): string {
 
     const pending: Record<string, boolean> = {};       // tag -> scan in‑progress
     const cache:   Record<string, TaskEntry[]> = {};   // tag -> tasks[]
+    /** Shared across modal sessions so notes read for links stay cached (linkedText.ts). */
+    let linkedTextResolver: LinkedTextResolver | null = null;
+    /** Heading sections of every note, shared across modal sessions (sectionIndex.ts). */
+    let sectionIndex: SectionIndex | null = null;
+
+    /**
+     * Unfiled sections (no tag on the heading, no link from a bullet) rank below filed
+     * content: they are a safety net for things you never filed, not the main result.
+     */
+    const UNFILED_SECTION_FACTOR = 0.9;
     /**
      * Bumped whenever a key is invalidated. A scan that is mid-flight compares the
      * generation it started under before writing, so a rebuild triggered while chunks are
@@ -422,13 +481,20 @@ function escapeCssIdentifier(value: string): string {
     }
 
     function toTaskEntry(row: any): TaskEntry {
-      const explodeLines = (current: any): string[] => {
-        const out = [current.text];
-        current.children?.forEach((c: any) => out.push(...explodeLines(c)));
-        return out;
+      // Pre-order flatten of the subtree, keeping each line's depth and note line so the
+      // matcher can tell a parent from a child (see searchMatch.ts).
+      const flat: Array<{ text: string; depth: number; line: number }> = [];
+      const explode = (current: any, depth: number) => {
+        const text = typeof current?.text === "string" ? current.text.trim() : "";
+        const line = current?.line ?? current?.position?.start?.line;
+        if (text) flat.push({ text, depth, line: typeof line === "number" ? line : -1 });
+        current?.children?.forEach((c: any) => explode(c, depth + 1));
       };
+      explode(row, 0);
 
-      const lines = explodeLines(row).map((s: string) => s.trim()).filter(Boolean);
+      const lines = flat.map(node => node.text);
+      const lineDepths = flat.map(node => node.depth);
+      const lineNumbers = flat.map(node => node.line);
       const childLines = Array.isArray(row.children)
         ? row.children
             .map((child: any) => (typeof child?.text === "string" ? child.text.trim() : ""))
@@ -439,6 +505,8 @@ function escapeCssIdentifier(value: string): string {
         ...row,
         text: row.text.trim(),
         lines,
+        lineDepths,
+        lineNumbers,
         searchLines,
         status: (row as any).status,
         childLines,
@@ -468,21 +536,8 @@ function escapeCssIdentifier(value: string): string {
      * childItem.parent") and the tag positions come from a synchronous, documented API, so
      * this works without file reads and without depending on Dataview's internal shape.
      */
-    export function resolveProjectTag(
-      app: App,
-      plugin: ObsidianPlus,
-      entry: TaskEntry,
-      lookupCache: Map<string, ProjectLookup>
-    ): string | null {
-      const projects = plugin.settings.projects ?? [];
-      if (!projects.length) return null;
-
-      const path = entry.path ?? entry.file?.path;
-      if (!path) return null;
-
-      const ownLine = entry.position?.start?.line ?? entry.line;
-      if (typeof ownLine !== 'number') return null;
-
+    /** Builds (once per scan) a note's list ancestry and per-line tags from Obsidian's cache. */
+    function ensureProjectLookup(app: App, path: string, lookupCache: Map<string, ProjectLookup>): ProjectLookup {
       let lookup = lookupCache.get(path);
       if (!lookup) {
         lookup = { parentOf: new Map(), tagsOn: new Map() };
@@ -502,6 +557,47 @@ function escapeCssIdentifier(value: string): string {
         }
         lookupCache.set(path, lookup);
       }
+      return lookup;
+    }
+
+    /**
+     * Tags Obsidian itself recognises on a bullet's own line.
+     *
+     * The vault-wide scan finds candidates by a loose "has a `#`" match, and the text-based
+     * tag readers it inherits count the `#` in a heading link (`[[#Response on Zillow]]`)
+     * as a tag `#Response`. Obsidian's metadata cache does not, so it decides what a
+     * bullet is filed under.
+     */
+    function ownLineTags(app: App, entry: TaskEntry, lookupCache: Map<string, ProjectLookup>): string[] {
+      const path = entry.path ?? entry.file?.path;
+      const line = entry.position?.start?.line ?? entry.lineNumbers?.[0] ?? entry.line;
+      if (!path || typeof line !== 'number' || line < 0) return [];
+      const { tagsOn } = ensureProjectLookup(app, path, lookupCache);
+      // A bullet's own text can continue onto following lines (its position spans them,
+      // children excluded); its tags may sit on any of them.
+      const end = entry.position?.end?.line;
+      const last = typeof end === 'number' && end >= line && end - line < 50 ? end : line;
+      const out: string[] = [];
+      for (let l = line; l <= last; l++) out.push(...(tagsOn.get(l) ?? []));
+      return out;
+    }
+
+    export function resolveProjectTag(
+      app: App,
+      plugin: ObsidianPlus,
+      entry: TaskEntry,
+      lookupCache: Map<string, ProjectLookup>
+    ): string | null {
+      const projects = plugin.settings.projects ?? [];
+      if (!projects.length) return null;
+
+      const path = entry.path ?? entry.file?.path;
+      if (!path) return null;
+
+      const ownLine = entry.position?.start?.line ?? entry.line;
+      if (typeof ownLine !== 'number') return null;
+
+      const lookup = ensureProjectLookup(app, path, lookupCache);
       if (!lookup.parentOf.size) return null;
 
       const normalizedProjects = new Set(projects.map(p => plugin.normalizeTag(p) ?? p));
@@ -649,7 +745,7 @@ function escapeCssIdentifier(value: string): string {
     private thoughtLoadToken = 0;
     private thoughtRerenderScheduled = false;
     private autoThoughtGuard: string | null = null;
-    private lastTaskSuggestions: (FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx: number })[] = [];
+    private lastTaskSuggestions: GlobalSuggestion[] = [];
     private cachedTag   = "";          // cache key currently loaded
     private taskCache: Record<string, TaskEntry[]> = {};   // tasks by cache key
     private projectTag: string | null = null;              // current project scope
@@ -939,6 +1035,144 @@ function escapeCssIdentifier(value: string): string {
 
       this.applyExpandMode(this.expandSetting);
       this.updatePhaseControls();
+    }
+
+    /**
+     * Scores one entry against the query words, using the outline shape and any linked
+     * section text the background resolver has attached (see searchMatch.ts).
+     */
+    private matchTaskEntry(task: TaskEntry, tokens: string[], options?: MatchOptions): OutlineMatch | null {
+      if (!(task.searchLines?.length === task.lines?.length)) {
+        task.searchLines = (task.lines ?? []).map(line => (typeof line === "string" ? line.toLowerCase() : ""));
+        task.searchBlob = undefined;
+      }
+      if (task.linkedTexts && task.searchLinkedSource !== task.linkedTexts) {
+        task.searchLinked = task.linkedTexts.map(text => (text ? text.toLowerCase() : null));
+        task.searchLinkedSource = task.linkedTexts;
+        task.searchBlob = undefined;
+      }
+      if (task.searchBlob === undefined) {
+        task.searchBlob = [...task.searchLines, ...(task.searchLinked ?? []).filter(Boolean)].join("\n");
+      }
+      // Most entries miss outright; skip the outline walk for those.
+      for (const token of tokens) {
+        if (!task.searchBlob.includes(token)) return null;
+      }
+      return matchOutline(tokens, task.searchLines, task.lineDepths, task.searchLinked, options);
+    }
+
+    /**
+     * Plain-text path from the result's root down to (not including) the matched line,
+     * or null when the match is the root or one of its direct children.
+     */
+    private describeMatchTrail(task: TaskEntry, matchIndex: number | undefined): string | null {
+      const depths = task.lineDepths;
+      if (matchIndex == null || !depths || depths.length !== task.lines.length) return null;
+      const target = depths[matchIndex];
+      if (target == null || target < 2) return null;
+
+      const trail: string[] = [];
+      let want = target - 1;
+      for (let i = matchIndex - 1; i > 0 && want > 0; i--) {
+        if (depths[i] === want) {
+          trail.unshift(this.plainTrailText(task.lines[i]));
+          want--;
+        }
+      }
+      const parts = trail.filter(Boolean);
+      return parts.length ? `${parts.join(" › ")} ›` : null;
+    }
+
+    private plainTrailText(line: string): string {
+      const text = line
+        .replace(/^\[.\]\s*/, "")
+        .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+        .replace(/!?\[\[([^\]]+)\]\]/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/\s+\^[\w-]+\s*$/, "")
+        .replace(/[*_`]/g, "")
+        .trim();
+      return text.length > 48 ? `${text.slice(0, 47).trimEnd()}…` : text;
+    }
+
+    /** The shared section index, refreshed in the background; refreshes results on change. */
+    private sections(): SectionIndex {
+      sectionIndex ??= new SectionIndex(this.app, path => this.plugin.isTagConfigFile(path));
+      sectionIndex.refresh().then(changed => {
+        if (changed) this.scheduleSuggestionRefresh();
+      }).catch(error => console.error("Section index refresh failed", error));
+      return sectionIndex;
+    }
+
+    /** `path#heading` key for a section, comparable with the keys of links pointing at it. */
+    private sectionKey(path: string, heading: string): string {
+      return `${path}#${normalizeHeading(heading)}`;
+    }
+
+    /** Keys of the sections a line links to (`[[#H]]`, `[[Note#H]]`). */
+    private linkedSectionKeys(line: string, sourcePath: string): string[] {
+      const keys: string[] = [];
+      for (const link of parseAnchoredLinks(line)) {
+        if (link.anchor.startsWith("^")) continue;
+        const target = link.path
+          ? this.app.metadataCache.getFirstLinkpathDest(link.path, sourcePath)?.path
+          : sourcePath;
+        if (target) keys.push(this.sectionKey(target, link.anchor));
+      }
+      return keys;
+    }
+
+    /**
+     * Text to copy for a result: a section's body; for a bullet, the section its matched
+     * line links to, else the matched line and everything under it.
+     */
+    private copyTextFor(suggestion: GlobalSuggestion): string | null {
+      const task = suggestion.item;
+      if (task.isSection) return task.sectionBody ?? null;
+
+      const index = suggestion.matchIndex ?? 0;
+      const linked = task.linkedTexts?.[index];
+      if (linked) {
+        // Linked heading sections start with the heading itself; the reply is below it.
+        const [first, ...rest] = linked.split("\n");
+        return (rest.length && !/^\s*[-*+]\s/.test(first) ? rest.join("\n") : linked).trim();
+      }
+
+      const lines = task.lines ?? [];
+      const depths = task.lineDepths;
+      if (!lines.length) return null;
+      if (!depths || depths.length !== lines.length) return lines.slice(index).join("\n");
+      const base = depths[index];
+      const out = [lines[index].replace(/^\[.\]\s*/, "")];
+      for (let i = index + 1; i < lines.length && depths[i] > base; i++) {
+        out.push(`${"\t".repeat(depths[i] - base - 1)}- ${lines[i]}`);
+      }
+      return out.join("\n");
+    }
+
+    private async copySuggestion(suggestion: GlobalSuggestion | undefined): Promise<void> {
+      const text = suggestion ? this.copyTextFor(suggestion) : null;
+      if (!text) {
+        new Notice("Nothing to copy for this result");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        new Notice("Copied to clipboard");
+        this.close();
+      } catch (error) {
+        console.error("Copy failed", error);
+        new Notice("Could not copy to the clipboard");
+      }
+    }
+
+    /** Fills in linked section text for a result list, then refreshes once it lands. */
+    private attachLinkedText(list: TaskEntry[] | null | undefined): void {
+      if (!list?.length) return;
+      linkedTextResolver ??= new LinkedTextResolver(this.app);
+      linkedTextResolver.attach(list).then(changed => {
+        if (changed) this.scheduleSuggestionRefresh();
+      }).catch(error => console.error("Linked text resolution failed", error));
     }
 
     /**
@@ -1357,6 +1591,19 @@ function escapeCssIdentifier(value: string): string {
         const fallbackIndex = selectedIndex >= 0 ? selectedIndex : (values.length > 0 ? 0 : null);
         const item = fallbackIndex != null ? values[fallbackIndex] : undefined;
         const chosen = item?.item ?? item;        // unwrap FuzzyMatch
+
+        // Shift+Enter copies the result's text, for replies you paste somewhere else.
+        if (!this.thoughtMode && evt.key === "Enter" && evt.shiftKey && !evt.metaKey && !evt.ctrlKey
+            && chosen && typeof chosen === "object" && Array.isArray((chosen as TaskEntry).lines)) {
+          evt.preventDefault();
+          evt.stopPropagation();
+          if (typeof evt.stopImmediatePropagation === "function") {
+            evt.stopImmediatePropagation();
+          }
+          const suggestion = fallbackIndex != null ? this.lastTaskSuggestions[fallbackIndex] : undefined;
+          void this.copySuggestion(suggestion);
+          return true;
+        }
 
         if (this.thoughtMode && evt.key === "Enter") {
           evt.preventDefault();
@@ -1804,6 +2051,9 @@ function escapeCssIdentifier(value: string): string {
           }
           instructions.push({ command: "Tab / ␠ / >", purpose: "autocomplete tag" });
           instructions.push({ command: "⏎", purpose: enterPurpose });
+          if (this.isGlobalTaskSearchActive()) {
+            instructions.push({ command: "⇧⏎", purpose: "copy text" });
+          }
         } else if (this.thoughtMode) {
           instructions.push({ command: "Esc", purpose: "return to results" });
           instructions.push({ command: "Type", purpose: "search within thought" });
@@ -1820,6 +2070,7 @@ function escapeCssIdentifier(value: string): string {
           } else {
             instructions.push({ command: "Tab / >", purpose: "expand into thought tree" });
           }
+          instructions.push({ command: "⇧⏎", purpose: "copy text" });
           instructions.push({ command: "Esc", purpose: "back to tags" });
         }
 
@@ -1883,6 +2134,11 @@ function escapeCssIdentifier(value: string): string {
         const suggestion = resolvedDisplay != null ? this.lastTaskSuggestions[resolvedDisplay] : undefined;
         const task = suggestion ? (suggestion.item as TaskEntry) : fallbackTask;
         if (!task) {
+          return;
+        }
+        // A section has no thought tree; drilling into it opens (or links) it instead.
+        if (task.isSection) {
+          void this.activateTaskSelection(task);
           return;
         }
 
@@ -1986,6 +2242,19 @@ function escapeCssIdentifier(value: string): string {
           return;
         }
 
+        if (task.isSection) {
+          // Headings take a heading link; a block id on a heading line breaks the heading.
+          const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+          if (view) {
+            const sourcePath = view.file?.path ?? "";
+            const linktext = this.app.metadataCache.fileToLinktext(file, sourcePath);
+            const heading = (task.text ?? "").replace(/[#^|[\]]/g, " ").replace(/\s+/g, " ").trim();
+            view.editor.replaceRange(`[[${linktext}#${heading}]]`, this.replaceRange.from, this.replaceRange.to);
+          }
+          this.close();
+          return;
+        }
+
         const id = await ensureBlockId(this.app, task);
         const link = buildStitchLink(this.app, file, id);
 
@@ -2068,6 +2337,9 @@ function escapeCssIdentifier(value: string): string {
 
     private enterThoughtMode(key: string, payload: { displayIndex: number | null; cacheIndex: number | null; task?: TaskEntry; search?: string }) {
         const { displayIndex, cacheIndex, task } = payload;
+        if (task?.isSection) {
+          return;
+        }
         const wasThoughtMode = this.thoughtMode;
         const search = payload.search ?? (wasThoughtMode ? this.thoughtSearchQuery : "");
         if (cacheIndex == null) {
@@ -2674,7 +2946,51 @@ function escapeCssIdentifier(value: string): string {
         };
     }
 
+    /**
+     * A heading section: `§ Heading [[note]]`, its parent headings, then the passage that
+     * matched. Shift+Enter copies the body (see copySuggestion).
+     */
+    private async renderSectionSuggestion(item: GlobalSuggestion, el: HTMLElement) {
+        const task = item.item;
+        const filePath = task.path ?? "";
+        const file = filePath ? this.app.vault.getFileByPath(filePath) : null;
+        const linktext = file ? this.app.metadataCache.fileToLinktext(file, "") : filePath.replace(/\.md$/i, "");
+        if (file && !task.file) task.file = file;
+
+        el.addClass("op-section-result");
+        await MarkdownRenderer.render(
+            this.app,
+            `§ ${task.text}  [[${linktext}]]`,
+            el,
+            filePath,
+            this.plugin
+        );
+        this.bindInternalLinkHandlers(el, filePath);
+
+        const trail = (task.headingTrail ?? []).slice(-2).map(h => this.plainTrailText(h)).filter(Boolean);
+        if (trail.length) {
+          el.createDiv({ cls: "op-match-trail", text: `in ${trail.join(" › ")}` });
+        }
+
+        const index = item.matchIndex ?? 0;
+        if (index > 0 && task.lines[index]) {
+          const tokens = tokenize(this.prepareQueryFilters(this.inputEl.value.replace(/^#\S+\s/, "")).body);
+          el.createDiv({ cls: "op-match-linked", text: excerptAround(task.lines[index], tokens, 160) });
+        }
+
+        const suggestionIndex = this.resolveSuggestionIndex(item);
+        if (suggestionIndex != null) {
+          el.setAttr("data-suggestion-index", `${suggestionIndex}`);
+        } else {
+          el.removeAttribute("data-suggestion-index");
+        }
+    }
+
     private async renderTaskSuggestion(item: FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx?: number }, el: HTMLElement) {
+        if (item.item?.isSection) {
+          await this.renderSectionSuggestion(item as GlobalSuggestion, el);
+          return;
+        }
         const task = item.item;
         const hit    = item.matchLine;
         const filePath = task.path ?? task.file?.path ?? "";
@@ -2744,6 +3060,11 @@ function escapeCssIdentifier(value: string): string {
 
         let matchElement: HTMLElement | null = null;
         if (matchLine) {
+          // Lines between the result and the match, so a deep hit shows where it is filed.
+          const trail = this.describeMatchTrail(task, (item as GlobalSuggestion).matchIndex);
+          if (trail) {
+            el.createDiv({ cls: "op-match-trail", text: trail });
+          }
           matchElement = el.createDiv({ cls: "child-line" });
           try {
             await MarkdownRenderer.render(this.app, `- ${matchLine}`, matchElement, markdownSource, this.plugin);
@@ -2752,6 +3073,16 @@ function escapeCssIdentifier(value: string): string {
             matchElement.setText(`- ${matchLine}`);
           }
           this.bindInternalLinkHandlers(matchElement, markdownSource);
+
+          // A word that only appears in the linked section: show the passage it is in.
+          const matchIndex = (item as GlobalSuggestion).matchIndex;
+          const linkedText = (item as GlobalSuggestion).matchViaLink && matchIndex != null
+            ? task.linkedTexts?.[matchIndex]
+            : null;
+          if (linkedText) {
+            const tokens = tokenize(this.prepareQueryFilters(this.inputEl.value.replace(/^#\S+\s/, "")).body);
+            el.createDiv({ cls: "op-match-linked", text: excerptAround(linkedText, tokens) });
+          }
         }
 
         const metadata: SuggestionPreviewMetadata = {
@@ -4268,7 +4599,9 @@ function escapeCssIdentifier(value: string): string {
                 const options = {
                     path: '""',
                     includeCheckboxes: true,
-                    onlyTasks: true,
+                    // Plain tagged bullets too, not just tasks: this is the search you use
+                    // when you have forgotten which tag something was filed under.
+                    onlyTasks: false,
                     onlyPrefixTags: false,
                     ...(this.plugin.settings?.tagQueryOptions ?? {})
                 };
@@ -4285,6 +4618,20 @@ function escapeCssIdentifier(value: string): string {
 
                 for (const row of rows) {
                     const entry = toTaskEntry(row);
+                    if (this.plugin.isTagConfigFile(entry.path ?? entry.file?.path)) {
+                        continue;
+                    }
+                    // Filed under the tags on its own line, as Obsidian reads them, plus the
+                    // naked tag it hangs off (`- #investing` with bullets under it), whose
+                    // children come back as rows of their own. A row with neither, such as a
+                    // bare `[[#Heading]]` link, is not a filed entry: it stays reachable
+                    // through the bullet above it.
+                    const ownTags = ownLineTags(this.plugin.app, entry, lineIndexCache);
+                    const parentTags = Array.isArray(row?.parentItem?.tags) ? row.parentItem.tags as string[] : [];
+                    if (!ownTags.length && !parentTags.length) {
+                        continue;
+                    }
+                    entry.tags = [...ownTags, ...parentTags];
                     const tags = resolveNormalizedTaskTags(this.plugin, entry);
 
                     if (!tags.length) {
@@ -4425,126 +4772,114 @@ function escapeCssIdentifier(value: string): string {
         const desiredStatus = filters.statusFilter;
         const enforceActiveOnly = filters.enforceActiveOnly;
 
-        const tokens = body.toLowerCase().split(/\s+/).filter(Boolean);
-        const uniqueTokens = Array.from(new Set(tokens));
+        const uniqueTokens = tokenize(body);
 
         if (!uniqueTokens.length && desiredStatus == null) {
           return [];
         }
-
-        const computeWordSegments = (input: string): string[] => {
-          if (!input.length) {
-            return [];
-          }
-
-          return input
-            .split(/[^0-9a-z_]+/g)
-            .filter(Boolean);
-        };
 
         if (!this.globalTaskCacheReady) {
           this.buildGlobalTaskCache();
           return [];
         }
 
-        const tasks = this.globalTaskCache ?? [];
+        const bullets = this.globalTaskCache ?? [];
+        this.attachLinkedText(bullets);
+        // Headings are entries too: filed by a tag on the heading, or unfiled.
+        // A words-free query (`status:/`) is a request for tasks, so sections sit it out.
+        const sections = uniqueTokens.length ? this.sections().all() as unknown as TaskEntry[] : [];
+        const tasks = sections.length ? [...bullets, ...sections] : bullets;
         if (!tasks.length) {
           return [];
         }
 
+        // Status-only queries (`status:/`) list every task in that state. Everything
+        // else needs real words; plain bullets only show up once there is text to match.
+        const statusOnly = !uniqueTokens.length;
+
         const suggestions = tasks.flatMap((task, idx) => {
           const statusChar = task.status ?? " ";
+          const isTask = (task as any).task === true || (typeof task.status === "string" && task.status.length === 1);
 
           if (desiredStatus != null) {
-            if (statusChar !== desiredStatus) {
+            if (!isTask || statusChar !== desiredStatus) {
               return [];
             }
-          } else if (enforceActiveOnly) {
+          } else if (enforceActiveOnly && isTask) {
             if (!isActiveStatus(statusChar)) {
               return [];
             }
           }
 
-          const lines = task.lines ?? [];
-          const searchLines = task.searchLines ?? lines.map(line => line.toLowerCase());
-          const childLines = task.childLines ?? [];
-          const searchChildren = task.searchChildren ?? childLines.map(line => line.toLowerCase());
-
-          let bestLine: string | null = null;
-          let bestScore = -Infinity;
-
-          let bestSegments: string[] | null = null;
-
-          const considerLine = (rawLine: string, lowered: string, baseScore: number) => {
-            const normalized = lowered.toLowerCase();
-            const segments = computeWordSegments(normalized);
-
-            if (uniqueTokens.length && !uniqueTokens.every(token => {
-              return segments.some(segment => segment.startsWith(token));
-            })) {
-              return;
-            }
-
-            if (!uniqueTokens.length && desiredStatus == null) {
-              return;
-            }
-
-            const score = baseScore - Math.min(normalized.length, 120);
-            if (score > bestScore) {
-              bestScore = score;
-              bestLine = rawLine.trim();
-              bestSegments = segments;
-            }
-          };
-
-          if (!uniqueTokens.length && desiredStatus != null) {
-            const rawLine = typeof lines[0] === "string" ? lines[0] : (typeof task.text === "string" ? task.text : "");
-            const lowered = searchLines[0] ?? rawLine.toLowerCase();
-            considerLine(rawLine, lowered, 200);
-          } else {
-            lines.forEach((line, lineIndex) => {
-              if (typeof line !== "string") {
-                return;
-              }
-              const lowered = searchLines[lineIndex] ?? line.toLowerCase();
-              considerLine(line, lowered, 200 - lineIndex);
-            });
-
-            childLines.forEach((line, lineIndex) => {
-              if (typeof line !== "string") {
-                return;
-              }
-              const lowered = searchChildren[lineIndex] ?? line.toLowerCase();
-              considerLine(line, lowered, 120 - lineIndex);
-            });
+          if (statusOnly) {
+            return [{
+              item: task,
+              match: { score: 0, matches: [] },
+              score: 0,
+              matchLine: (task.lines?.[0] ?? task.text ?? "").trim(),
+              matchIndex: 0,
+              sourceIdx: idx
+            } as GlobalSuggestion];
           }
 
-          if (!bestLine) {
+          // Vault-wide, a mid-word hit is too weak to count: ask for at least a word start.
+          const match = this.matchTaskEntry(task, uniqueTokens, { minQuality: QUALITY.prefix });
+          if (!match) {
             return [];
           }
-
-          let bonus = 0;
-          if (uniqueTokens.length && bestSegments) {
-            const segmentSet = new Set(bestSegments);
-            for (const token of uniqueTokens) {
-              if (segmentSet.has(token)) {
-                bonus += 500;
-              }
-            }
-          }
+          const unfiled = task.isSection && !(task.tags?.length);
+          const score = unfiled ? match.score * UNFILED_SECTION_FACTOR : match.score;
 
           return [{
             item: task,
-            score: bestScore + bonus,
-            matchLine: bestLine,
+            match: { score, matches: [] },
+            score,
+            matchLine: (task.lines?.[match.index] ?? task.text ?? "").trim(),
+            matchIndex: match.index,
+            matchViaLink: match.viaLink,
             sourceIdx: idx
-          } as (FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx: number })];
-        }) as (FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx: number })[];
+          } as GlobalSuggestion];
+        }) as GlobalSuggestion[];
+
+        // A bullet nested under another tagged bullet is in both subtrees, so the same
+        // line can match twice. Keep the entry rooted closest to it (the more specific one).
+        const byLocation = new Map<string, GlobalSuggestion>();
+        const rootLineOf = (task: TaskEntry): number => task.lineNumbers?.[0] ?? task.line ?? -1;
+        for (const suggestion of suggestions) {
+          const task = suggestion.item;
+          const line = task.lineNumbers?.[suggestion.matchIndex ?? 0] ?? -1;
+          if (line < 0) continue;
+          const where = `${task.path ?? task.file?.path ?? ""}::${line}`;
+          const existing = byLocation.get(where);
+          if (!existing || rootLineOf(task) > rootLineOf(existing.item)) {
+            byLocation.set(where, suggestion);
+          }
+        }
+        const filtered = suggestions.filter(suggestion => {
+          const task = suggestion.item;
+          const line = task.lineNumbers?.[suggestion.matchIndex ?? 0] ?? -1;
+          if (line < 0) return true;
+          return byLocation.get(`${task.path ?? task.file?.path ?? ""}::${line}`) === suggestion;
+        });
+        // A section that a matching bullet links to is already shown through that bullet,
+        // which also says where it is filed; drop the bare section.
+        const linkedFromResults = new Set<string>();
+        for (const suggestion of filtered) {
+          if (suggestion.item.isSection || !suggestion.matchLine) continue;
+          const source = suggestion.item.path ?? suggestion.item.file?.path ?? "";
+          for (const key of this.linkedSectionKeys(suggestion.matchLine, source)) linkedFromResults.add(key);
+        }
+        const withoutLinkedSections = linkedFromResults.size
+          ? filtered.filter(suggestion => !suggestion.item.isSection
+              || !linkedFromResults.has(this.sectionKey(suggestion.item.path ?? "", suggestion.item.text ?? "")))
+          : filtered;
+        suggestions.length = 0;
+        suggestions.push(...withoutLinkedSections);
 
         this.sortSuggestionsForTag(suggestions);
 
-        const seen = new Map<string, (FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx: number })>();
-        const deduped: (FuzzyMatch<TaskEntry> & { matchLine?: string; sourceIdx: number })[] = [];
+        const seen = new Map<string, GlobalSuggestion>();
+        const deduped: GlobalSuggestion[] = [];
 
         for (const suggestion of suggestions) {
           const task = suggestion.item;
@@ -4620,7 +4955,9 @@ function escapeCssIdentifier(value: string): string {
         const key = project ? `${project}|${tag}` : tag;
 
         /* ①  sync local cache with global one (if available)  */
-        if (!this.taskCache[key] && cache[key]?.length) {
+        // A finished scan can be empty: a tag used only on headings has no bullets, and its
+        // sections still need the matching below to run.
+        if (!this.taskCache[key] && cache[key] && (cache[key].length || !pending[key])) {
           this.taskCache[key] = cache[key];
         }
 
@@ -4631,65 +4968,48 @@ function escapeCssIdentifier(value: string): string {
           return [];                                         // nothing yet
         }
 
-        /* ③  we now have tasks → fuzzy‑filter and display */
-        const scorer = prepareFuzzySearch(body);
-        const tokens = body.toLowerCase().split(/\s+/).filter(Boolean);
-        const tokenRegexes = tokens
-          .map(tok => {
-            const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            try {
-              return new RegExp(`\\b${escaped}\\b`, "i");
-            } catch (_error) {
-              return null;
-            }
-          })
-          .filter((value): value is RegExp => value instanceof RegExp);
+        this.attachLinkedText(this.taskCache[key]);
 
-        const suggestions = this.taskCache[key]!.flatMap((t, idx) => {
+        /* ③  we now have tasks → match against the outline and display */
+        // Words may sit on the line, its parents, its children or the section it links to;
+        // anything off the line itself counts for less (searchMatch.ts).
+        const tokens = tokenize(body);
+
+        // Headings tagged with this tag (`#### #reply …`) are entries too.
+        const taggedSections = this.sections().forTag(tag) as unknown as TaskEntry[];
+        const candidates = taggedSections.length
+          ? [...this.taskCache[key]!, ...taggedSections]
+          : this.taskCache[key]!;
+
+        const suggestions = candidates.flatMap((t, idx) => {
             // Backstop: the config file is immune even if a stale cache still holds it.
             if (this.plugin.isTagConfigFile(t.path ?? t.file?.path)) return [];
             const statusChar = t.status ?? " ";
 
-            if (desiredStatus != null) {
+            if (t.isSection) {
+                // Sections have no status; a status filter is a request for tasks.
+                if (desiredStatus != null) return [];
+            } else if (desiredStatus != null) {
                 if (statusChar !== desiredStatus) return [];
             } else if (enforceActiveOnly) {
                 if (!isActiveStatus(statusChar)) return [];
             }
-            let bestLine = null;
-            let bestScore = -Infinity;
-          
-            /* evaluate EACH line separately */
-            t.lines.forEach((line, lineIndex) => {
-              const lowered = t.searchLines?.[lineIndex] ?? line.toLowerCase();
-              if (tokens.length && !tokens.every(token => lowered.includes(token))) {
-                return;
-              }
-              const m = scorer(line);
-              if (!m) return;
 
-              /* bonus for whole-word hits on THAT line */
-              let bonus = 0;
-              for (const regex of tokenRegexes) {
-                if (regex.test(lowered)) {
-                  bonus += 500;
-                }
-              }
-          
-              const total = m.score + bonus;
-              if (total > bestScore) {
-                bestScore = total;
-                bestLine  = line.trim();
-              }
-            });
-          
-            if (!bestLine) return [];
-            return [{
+            const match = this.matchTaskEntry(t, tokens);
+            if (!match) return [];
+            const suggestion: GlobalSuggestion = {
               item:  t,                   // original TaskEntry
-              score: bestScore,
-              matchLine: bestLine,        // 👈 keep only the line that matched
+              match: { score: match.score, matches: [] },
+              score: match.score,
+              matchLine: t.lines[match.index]?.trim() ?? t.text,
+              matchIndex: match.index,
+              matchViaLink: match.viaLink,
+              // Sections sit past the end of the task cache; they never enter thought mode.
               sourceIdx: idx
-            }];
-        }).sort((a, b) => b.score - a.score);
+            };
+            return [suggestion];
+        });
+        this.sortSuggestionsForTag(suggestions);
 
         this.lastTaskSuggestions = suggestions;
 
@@ -4699,7 +5019,7 @@ function escapeCssIdentifier(value: string): string {
 
         if (!this.thoughtMode && !this.autoThoughtGuard && suggestions.length === 1) {
           const [first] = suggestions;
-          if (first?.item) {
+          if (first?.item && !first.item.isSection) {
             const snapshot = this.inputEl.value;
             window.setTimeout(() => {
               if (this.thoughtMode) return;
