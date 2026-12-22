@@ -140,8 +140,9 @@ TRANSCRIPT="$HOME/.claude/projects/$PROJDIR_ENC/$UUID.jsonl"
 # resolves to it and the file explorer shows artifacts beside it (no folder-notes plugin).
 SESSION_DIR="$PWD/Sessions/$ID"
 mkdir -p "$SESSION_DIR"
-printf '# %s\n\nSession artifacts. resume: `claude --resume %s`\n\n## Artifacts\n\n## Log\n' \
-  "$ID" "$UUID" > "$SESSION_DIR/$ID.md"
+# op-claude-summarize finds this note by its exact "resume: `claude --resume <uuid>`" text.
+printf '# %s\n\nSession artifacts. resume: `claude --resume %s`\n\ntranscript: `%s`\n\n## Artifacts\n\n## Log\n' \
+  "$ID" "$UUID" "$TRANSCRIPT" > "$SESSION_DIR/$ID.md"
 
 # Build the framed prompt: a parsing preamble + the note outline + any referenced image paths.
 {
@@ -161,6 +162,16 @@ printf '# %s\n\nSession artifacts. resume: `claude --resume %s`\n\n## Artifacts\
   echo "Durable artifacts for this session go in: $SESSION_DIR"
   echo "(Write anything you want to browse later in the notebook there, and add it under the"
   echo "'## Artifacts' heading of $ID.md. Keep temp/working files in your scratchpad.)"
+  if [ -n "$NOTEPATH" ]; then
+    echo
+    echo "Also link each final deliverable from the thread I launched you from, so I can open it"
+    echo "without going through the session note. In $NOTE_ABS, find the"
+    echo "'+ session: [[$ID]]' line (search for it, line numbers shift) and add a sub-bullet one tab"
+    echo "deeper, after any already there:"
+    echo "+ [[Sessions/$ID/<file name>|<short title>]]: <what it is, in a few words>"
+    echo "Use a plain URL for deliverables that live elsewhere, such as a PR. Link finished work only,"
+    echo "one line each, and leave the rest of the note as it is."
+  fi
 } > "$ABS_PROMPT"
 
 mv "$HANDOFF" "$CACHE/$ID.json"   # consume the vault handoff so it doesn't linger
@@ -192,17 +203,17 @@ fi
 # second window. The window was just created above; auto-raise only ever selects + raises it.
 command -v op-claude-focus >/dev/null && op-claude-focus "$ID" >/dev/null 2>&1 || true
 
-# Write the session block directly under the #claude bullet, as a nested structure:
-#   + session: claude-<id> [▶ open](obsidian://op-claude-focus?w=…&s=<uuid>&d=<dir>)
-#       + resume: `claude --resume <uuid>`
-#       + transcript: <path>
+# Write the session line directly under the #claude bullet:
+#   + session: [[<id>]] [▶ open](obsidian://op-claude-focus?w=…&s=<uuid>&d=<dir>)
+# The session adds links to its deliverables beneath it (see the prompt above). The resume command
+# and transcript path live in the session note to keep the thread short.
 # The ▶ open link carries the uuid + dir so it can RESUME the transcript if the window is dead.
-# Direct write (not the DSL's flat auto-append) lets us control the nested tab layout.
+# Direct write (not the DSL's flat auto-append) lets us control the tab layout.
 if [ -n "$NOTE_ABS" ] && [ -f "$NOTE_ABS" ]; then
-  python3 - "$NOTE_ABS" "$TASKLINE" "$HEADLINE" "$ID" "$UUID" "$TRANSCRIPT" "$DIR" "$DESC" <<'PYEOF'
+  python3 - "$NOTE_ABS" "$TASKLINE" "$HEADLINE" "$ID" "$UUID" "$DIR" "$DESC" <<'PYEOF'
 import sys, re
 from urllib.parse import quote
-note, tl_s, headline, win, uuid, transcript, d, desc = sys.argv[1:9]
+note, tl_s, headline, win, uuid, d, desc = sys.argv[1:8]
 try:
     with open(note) as f:
         lines = f.read().split('\n')
@@ -211,7 +222,7 @@ except OSError:
 
 # Resolve the #claude bullet line robustly: the passed taskLine hint (may be "null" — the
 # {{task.line}} var is unreliable), else the checkbox line matching this headline, else the
-# first #claude checkbox. This guarantees the nested block, never the old inline fallback.
+# first #claude checkbox. This guarantees a child line, never the old inline fallback.
 def is_claude_cb(s):
     return '#claude' in s and re.match(r'^\s*[-*+]\s+\[', s) is not None
 
@@ -254,12 +265,7 @@ for i in range(tl + 1, len(lines)):
         break
     end = i
 link = f"obsidian://op-claude-focus?w={win}&s={uuid}&d={quote(d, safe='')}&t={quote(desc, safe='')}"
-block = [
-    f"{base}\t+ session: [[{win}]] [▶ open]({link})",
-    f"{base}\t\t+ resume: `claude --resume {uuid}`",
-    f"{base}\t\t+ transcript: {transcript}",
-]
-lines[end + 1:end + 1] = block
+lines.insert(end + 1, f"{base}\t+ session: [[{win}]] [▶ open]({link})")
 with open(note, 'w') as f:
     f.write('\n'.join(lines))
 PYEOF

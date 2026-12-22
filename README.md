@@ -164,12 +164,11 @@ With that in place, clicking the checkbox on a bullet nested under a mapped proj
 ```
 
 resolves `#infra` to its directory, opens a tmux window named `c<HHMM>: <summary>`, and writes a
-session block back under the bullet:
+session line back under the bullet. The session is asked to link its deliverables beneath that line:
 
 ```markdown
 		+ session: [[c1337]] [▶ open](obsidian://op-claude-focus?w=c1337&s=<uuid>&d=<dir>)
-			+ resume: `claude --resume <uuid>`
-			+ transcript: ~/.claude/projects/<enc-cwd>/<uuid>.jsonl
+			+ [[Sessions/c1337/unused-variables|Unused variables]]: findings by module
 ```
 
 The `▶ open` link raises that window. If the session has exited and its window is gone, the link
@@ -180,9 +179,9 @@ A bullet with no mapped project tag is left unchecked, with the list of configur
 into the note as a child. The spawner never guesses a directory.
 
 Sessions start in plan mode, with the bullet's subtree as the first prompt. Each one gets a folder
-note at `<vault>/Sessions/<id>/<id>.md`. To have a short summary appended to that note's `## Log`
-when the session compacts or ends, add `op-claude-summarize` as a Claude Code hook in
-`~/.claude/settings.json`. It finds the vault through `OP_VAULT`, which the spawner sets on every
+note at `<vault>/Sessions/<id>/<id>.md`, which records the resume command and transcript
+path. To have a short summary appended to that note's `## Log` when the session compacts or ends,
+add `op-claude-summarize` as a Claude Code hook in `~/.claude/settings.json`. It finds the vault through `OP_VAULT`, which the spawner sets on every
 window it opens, and exits silently for sessions it did not spawn. It also needs `timeout`, which
 on macOS comes from `brew install coreutils`:
 
