@@ -1,4 +1,4 @@
-import { Notice, TFile } from 'obsidian';
+import { App, Notice, TFile } from 'obsidian';
 import type ObsidianPlus from './main';
 import {
     RecurrenceConfig,
@@ -433,21 +433,27 @@ export class RecurrenceManager {
 
     /* ─────────────────────────────── daily notes ─────────────────────────────── */
 
-    private dailyNotesFolder(): string {
-        const options = (this.plugin.app as any).internalPlugins
-            ?.getPluginById?.('daily-notes')?.instance?.options;
-        const folder = typeof options?.folder === 'string' && options.folder.trim()
-            ? options.folder.trim()
-            : 'Daily Notes';
-        return folder.replace(/^\/+|\/+$/g, '');
-    }
-
     private isDailyNote(file: TFile): boolean {
-        if (file.extension !== 'md') return false;
-        if (!extractDateToken(file.basename)) return false;
-
-        const folder = this.dailyNotesFolder();
-        if (!folder) return true;
-        return file.path === `${folder}/${file.name}` || file.path.startsWith(`${folder}/`);
+        return isDailyNote(this.plugin.app, file);
     }
+}
+
+/** Settings of Obsidian's core Daily notes plugin; empty when they cannot be read. */
+export function dailyNoteOptions(app: App): { folder?: string; format?: string; template?: string } {
+    return (app as any).internalPlugins?.getPluginById?.('daily-notes')?.instance?.options ?? {};
+}
+
+export function dailyNotesFolder(app: App): string {
+    const configured = dailyNoteOptions(app).folder;
+    const folder = typeof configured === 'string' && configured.trim() ? configured.trim() : 'Daily Notes';
+    return folder.replace(/^\/+|\/+$/g, '');
+}
+
+export function isDailyNote(app: App, file: TFile): boolean {
+    if (file.extension !== 'md') return false;
+    if (!extractDateToken(file.basename)) return false;
+
+    const folder = dailyNotesFolder(app);
+    if (!folder) return true;
+    return file.path === `${folder}/${file.name}` || file.path.startsWith(`${folder}/`);
 }

@@ -34,6 +34,35 @@ export class SettingTab extends PluginSettingTab {
           });
       });
 
+    // ─────────────────────── Calendar Settings ───────────────────────
+    containerEl.createEl('h2', { text: 'Calendar' });
+
+    new Setting(containerEl)
+      .setName('Weekly note folder')
+      .setDesc('Where clicking a week number in the calendar opens or creates a note.')
+      .addText(text => {
+        text
+          .setPlaceholder('Weekly')
+          .setValue(this.plugin.settings.weeklyNoteFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.weeklyNoteFolder = value;
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName('Weekly note format')
+      .setDesc('Moment.js format for the note name.')
+      .addText(text => {
+        text
+          .setPlaceholder('gggg-[W]ww')
+          .setValue(this.plugin.settings.weeklyNoteFormat)
+          .onChange(async (value) => {
+            this.plugin.settings.weeklyNoteFormat = value;
+            await this.plugin.saveSettings();
+          });
+      });
+
     // ─────────────────────── Server Settings ───────────────────────
     containerEl.createEl('h2', { text: 'Server Sync Settings' });
 

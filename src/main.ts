@@ -14,6 +14,7 @@ import { TaskTagTrigger, TaskTagModal, TreeOfThoughtOpenOptions, invalidateTaskC
 import { PollingManager } from './pollingManager';
 import { ServerManager, type ServerCredentials } from './serverManager';
 import { TaskOutlineView, TASK_OUTLINE_VIEW } from './taskOutline';
+import { CalendarView, CALENDAR_VIEW } from './calendarView';
 import { advanceStatus, normalizeStatusChar, DEFAULT_STATUS_CYCLE, type TaskStatusChar } from "./statusFilters";
 import { isDSLConnector } from './connectorFactory';
 import { expansionExtension } from './expansionExtension';
@@ -261,6 +262,9 @@ interface ObsidianPlusSettings {
         serverCredentials: ServerCredentials | null;
         serverSubscriptions: string[];
 
+        /** where the calendar's week numbers open notes, and how those are named (moment format) */
+        weeklyNoteFolder: string;
+        weeklyNoteFormat: string;
 }
 
 const DEFAULT_SETTINGS: ObsidianPlusSettings = {
@@ -290,6 +294,8 @@ const DEFAULT_SETTINGS: ObsidianPlusSettings = {
         serverCredentials: null,
         serverSubscriptions: [],
 
+        weeklyNoteFolder: "Weekly",
+        weeklyNoteFormat: "gggg-[W]ww",
 }
 
 // helper function to help generate sticky header text
@@ -364,6 +370,16 @@ export default class ObsidianPlus extends Plugin {
 
 		// render outline icon next to block IDs in both editor and preview
 		this.registerView(TASK_OUTLINE_VIEW, (leaf) => new TaskOutlineView(leaf, this));
+		this.registerView(CALENDAR_VIEW, (leaf) => new CalendarView(leaf, this));
+		this.addCommand({
+			id: 'open-calendar',
+			icon: 'calendar-check',
+			name: 'Open calendar',
+			callback: () => void this.openCalendar(),
+		});
+		// Waits for the layout: before that a saved calendar tab isn't listed yet, and
+		// adding one would leave two.
+		this.app.workspace.onLayoutReady(() => void this.ensureCalendarLeaf());
 		this.registerMarkdownPostProcessor((el) => this.addStitchIconsWithin(el));
 
 		// Dynamic boards: render board bullets (### Boards tags) in Reading view.
@@ -2614,6 +2630,31 @@ export default class ObsidianPlus extends Plugin {
 
         private clearTagColorCache(): void {
                 this.tagColorCache.clear();
+        }
+
+        /** Opens the calendar in the right sidebar, or reveals it if it is already there. */
+        async openCalendar(): Promise<void> {
+                const { workspace } = this.app;
+                const leaf = await this.ensureCalendarLeaf();
+                if (leaf) workspace.revealLeaf(leaf);
+        }
+
+        /** Makes sure the right sidebar has a calendar tab, without switching to it. */
+        private async ensureCalendarLeaf(): Promise<WorkspaceLeaf | null> {
+                const { workspace } = this.app;
+                const existing = workspace.getLeavesOfType(CALENDAR_VIEW)[0];
+                if (existing) return existing;
+                const leaf = workspace.getRightLeaf(false);
+                await leaf?.setViewState({ type: CALENDAR_VIEW, active: false });
+                return leaf;
+        }
+
+        /** A tag's background color: from settings first, then colored-tags or the theme. */
+        getTagColor(tag: string): string | null {
+                const normalized = this.normalizeTag(tag)?.toLowerCase();
+                const configured = (this.settings.tagColors as any[] ?? [])
+                        .find(entry => normalized && this.normalizeTag(entry?.tag)?.toLowerCase() === normalized)?.color;
+                return typeof configured === 'string' && configured ? configured : this.resolveTagColor(tag);
         }
 
         private resolveTagColor(tag: string | null | undefined, configuredTagColorMap?: Map<string, string>): string | null {

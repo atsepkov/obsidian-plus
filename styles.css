@@ -640,3 +640,173 @@ input[data-task="-"] {
     font-size: 0.8em;
     font-variant-numeric: tabular-nums;
 }
+
+/* ── Calendar ───────────────────────────────────────────────────────────
+   Month grid with one dot per tag, and the selected day's bullets below.
+   Obsidian styles bare buttons heavily, so each one here is reset first. */
+.op-cal {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5em;
+    height: 100%;
+    overflow: hidden;
+}
+.op-cal button:not(.clickable-icon) {
+    height: auto;
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    color: inherit;
+    font-size: inherit;
+    cursor: pointer;
+}
+.op-cal-header,
+.op-cal-filter {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 0.25em;
+}
+.op-cal .op-cal-icon:disabled { opacity: 0.3; }
+.op-cal .op-cal-icon.is-active { color: var(--text-accent); }
+.op-cal .op-cal-header .op-cal-title {
+    padding: 0.1em 0.4em;
+    font-size: 1.35em;
+    font-weight: 600;
+    white-space: pre;
+}
+.op-cal-title-year { color: var(--text-accent); }
+.op-cal .op-cal-header .op-cal-today {
+    margin-left: auto;
+    padding: 0.35em 0.6em;
+    color: var(--text-muted);
+    font-size: 0.8em;
+}
+.op-cal-filter-name {
+    display: flex;
+    align-items: center;
+    flex: 1 1 auto;
+    gap: 0.4em;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+.op-cal-count { color: var(--text-faint); font-size: 0.85em; }
+
+.op-cal-body {
+    flex: 0 0 auto;
+    outline: none;
+    border-radius: var(--radius-s);
+}
+.op-cal-body:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
+.op-cal-grid {
+    display: grid;
+    grid-template-columns: 1.8em repeat(7, minmax(0, 1fr));
+    gap: 1px;
+}
+.op-cal-weekday {
+    padding: 0.3em 0;
+    color: var(--text-muted);
+    font-size: 0.65em;
+    text-align: center;
+    text-transform: uppercase;
+}
+.op-cal .op-cal-grid .op-cal-week {
+    border-right: 1px solid var(--background-modifier-border);
+    border-radius: 0;
+    color: var(--text-faint);
+    font-size: 0.7em;
+}
+.op-cal .op-cal-grid .op-cal-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 2.5em;
+    border: 1px solid transparent;
+    border-radius: var(--radius-s);
+    font-variant-numeric: tabular-nums;
+}
+.is-mobile .op-cal .op-cal-grid .op-cal-cell { min-height: 44px; }
+.op-cal .op-cal-grid .op-cal-cell.is-outside { opacity: 0.35; }
+.op-cal .op-cal-grid .op-cal-cell.is-today { color: var(--text-accent); font-weight: 700; }
+.op-cal .op-cal-grid .op-cal-cell.is-selected { border-color: var(--interactive-accent); }
+.op-cal .op-cal-grid .op-cal-cell.is-match { background: var(--background-modifier-active-hover); }
+.op-cal .op-cal-grid .op-cal-cell.is-filtered-out { opacity: 0.25; }
+@media (hover: hover) {
+    .op-cal .op-cal-grid button:hover,
+    .op-cal .op-cal-picker button:hover,
+    .op-cal .op-cal-day-detail button:hover,
+    .op-cal .op-cal-header button.op-cal-title:hover,
+    .op-cal .op-cal-header button.op-cal-today:hover { background: var(--background-modifier-hover); }
+}
+.op-cal-dots { display: flex; gap: 2px; height: 6px; }
+.op-cal-dot {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+}
+
+.op-cal-picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4em; }
+.op-cal .op-cal-picker .op-cal-pick { min-height: 44px; border-radius: var(--radius-s); }
+.op-cal .op-cal-picker .op-cal-pick.is-empty { color: var(--text-faint); opacity: 0.6; }
+.op-cal .op-cal-picker .op-cal-pick.is-today { color: var(--text-accent); font-weight: 700; }
+
+.op-cal-day-detail {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: 0.5em;
+    border-top: 1px solid var(--background-modifier-border);
+}
+.op-cal-day-title,
+.op-cal-empty { color: var(--text-muted); font-size: 0.85em; }
+.op-cal-empty { padding-top: 0.5em; }
+.op-cal-tag { margin-top: 0.8em; }
+.op-cal a.tag { cursor: pointer; }
+.op-cal-list .op-cal-list {
+    margin-left: 0.75em;
+    border-left: 1px solid var(--background-modifier-border);
+}
+.op-cal-bullet {
+    display: flex;
+    align-items: flex-start;
+    padding: 0.15em 0;
+    font-size: 0.9em;
+    line-height: 1.45;
+}
+.op-cal .op-cal-bullet .op-cal-fold,
+.op-cal-marker {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 1.6em;
+    height: 1.45em;
+    padding: 0;
+    color: var(--text-faint);
+}
+.op-cal-fold { --icon-size: 1.1em; }
+.op-cal-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    border-radius: var(--radius-s);
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.op-cal-list .op-cal-list .op-cal-text { color: var(--text-muted); }
+@media (hover: hover) {
+    .op-cal-text:hover { background: var(--background-modifier-hover); }
+}
+.op-cal .op-cal-list .op-cal-more {
+    display: block;
+    padding: 0.2em 0 0.2em 1.6em;
+    color: var(--text-accent);
+    font-size: 0.85em;
+}
+.is-mobile .op-cal-bullet { padding: 0.4em 0; }
+.is-mobile .op-cal .op-cal-bullet .op-cal-fold { flex-basis: 2.4em; }
+.is-mobile .op-cal-marker { flex-basis: 2.4em; }
+.is-mobile .op-cal .op-cal-list .op-cal-more { padding: 0.6em 0 0.6em 2.4em; }
