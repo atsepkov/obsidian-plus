@@ -8,8 +8,8 @@
 import { App, debounce, FuzzySuggestModal, ItemView, Modal, Notice, Platform, setIcon, TFile, WorkspaceLeaf } from 'obsidian';
 import type ObsidianPlus from './main';
 import {
-    addDays, addMonths, CalendarBullet, DayTag, fillTemplate, MAX_DOTS, monthGrid, monthOf, nearestDay, shiftDayByMonths,
-    splitTags, summarizeNote, tagMatches,
+    addDays, addMonths, CalendarBullet, DayTag, fillTemplate, MAX_DOTS, monthGrid, monthOf, nearestDay, rankByDays,
+    shiftDayByMonths, splitTags, summarizeNote, tagMatches,
 } from './calendarModel';
 import { dailyNoteOptions, dailyNotesFolder, isDailyNote } from './recurrenceManager';
 import { extractDateToken, formatTargetPath } from './recurrence';
@@ -240,8 +240,8 @@ export class CalendarView extends ItemView {
         this.renderFilter();
         this.gridEl.empty();
         if (this.mode === 'days') this.renderDays(id);
-        else if (this.mode === 'months') this.renderMonths();
-        else this.renderYears();
+        else if (this.mode === 'months') this.renderMonths(id);
+        else this.renderYears(id);
         if (hadFocus) this.gridEl.focus({ preventScroll: true });
         void this.renderDetail(id);
     }
@@ -352,18 +352,43 @@ export class CalendarView extends ItemView {
         }
     }
 
-    private renderMonths() {
-        const withNotes = new Set([...this.getNotes().keys()].map(monthOf));
+    private groupNotes(keyOf: (day: string) => string): Map<string, TFile[]> {
+        const groups = new Map<string, TFile[]>();
+        for (const [day, file] of this.getNotes()) {
+            const files = groups.get(keyOf(day));
+            if (files) files.push(file);
+            else groups.set(keyOf(day), [file]);
+        }
+        return groups;
+    }
+
+    private renderMonths(id: number) {
+        const byMonth = this.groupNotes(monthOf);
         const year = this.month.slice(0, 4);
         const grid = this.gridEl.createDiv({ cls: 'op-cal-picker' });
         for (let index = 1; index <= 12; index++) {
             const month = `${year}-${String(index).padStart(2, '0')}`;
             this.pickerButton(grid, moment(`${month}-01`).format('MMM'), {
-                empty: !withNotes.has(month),
+                id,
+                label: moment(`${month}-01`).format('MMMM YYYY'),
+                files: byMonth.get(month),
                 current: month === monthOf(this.today),
                 onClick: () => { this.month = month; this.mode = 'days'; this.render(); },
             });
         }
+    }
+
+    /** Dots for the tags that came up on the most days, named in the tooltip. */
+    private async fillPickerDots(button: HTMLElement, dots: HTMLElement, label: string, files: TFile[], id: number) {
+        const days = await Promise.all(files.map(file => this.summary(file).catch((error): DayTag[] => {
+            console.warn('[Calendar] could not read', file.path, error);
+            return [];
+        })));
+        if (id !== this.renderId) return;
+        const top = rankByDays(days).slice(0, MAX_DOTS);
+        for (const { tag } of top) dots.createSpan({ cls: 'op-cal-dot' }).style.backgroundColor = this.color(tag);
+        const names = top.map(t => `${t.tag} ${t.days} ${t.days === 1 ? 'day' : 'days'}`);
+        button.setAttribute('aria-label', [label, ...names].join('\n'));
     }
 
     /** Years come in fixed pages of twelve, so paging back and forth always lines up. */
@@ -371,13 +396,15 @@ export class CalendarView extends ItemView {
         return Math.floor(Number(this.month.slice(0, 4)) / 12) * 12;
     }
 
-    private renderYears() {
-        const withNotes = new Set([...this.getNotes().keys()].map(day => day.slice(0, 4)));
+    private renderYears(id: number) {
+        const byYear = this.groupNotes(day => day.slice(0, 4));
         const grid = this.gridEl.createDiv({ cls: 'op-cal-picker' });
         for (let index = 0; index < 12; index++) {
             const year = String(this.firstYearShown() + index);
             this.pickerButton(grid, year, {
-                empty: !withNotes.has(year),
+                id,
+                label: year,
+                files: byYear.get(year),
                 current: year === this.today.slice(0, 4),
                 onClick: () => { this.month = `${year}${this.month.slice(4)}`; this.mode = 'months'; this.render(); },
             });
@@ -385,12 +412,15 @@ export class CalendarView extends ItemView {
     }
 
     private pickerButton(
-        parent: HTMLElement, text: string, opts: { empty: boolean; current: boolean; onClick: () => void },
+        parent: HTMLElement, text: string,
+        opts: { id: number; label: string; files?: TFile[]; current: boolean; onClick: () => void },
     ) {
         const button = parent.createEl('button', { cls: 'op-cal-pick', text });
-        button.toggleClass('is-empty', opts.empty);
+        button.toggleClass('is-empty', !opts.files);
         button.toggleClass('is-today', opts.current);
         button.onclick = opts.onClick;
+        const dots = button.createDiv({ cls: 'op-cal-dots' });
+        if (opts.files) void this.fillPickerDots(button, dots, opts.label, opts.files, opts.id);
     }
 
     private async renderDetail(id: number) {
@@ -413,8 +443,7 @@ export class CalendarView extends ItemView {
             el.createDiv({ cls: 'op-cal-empty', text: file ? 'No tagged bullets' : 'No daily note' });
         }
         for (const entry of tags) {
-            this.pill(el.createDiv({ cls: 'op-cal-tag' }), entry.tag);
-            this.renderBullets(el, file, entry.bullets, `${day} ${entry.tag}`, 0);
+            this.renderBullets(el.createDiv({ cls: 'op-cal-tag' }), file, entry.bullets, `${day} ${entry.tag}`, 0);
         }
         el.scrollTop = scroll;
     }
@@ -460,7 +489,12 @@ export class CalendarView extends ItemView {
                 else text.createSpan({ text: part.text });
             }
             text.onclick = () => void this.openFile(file, bullet.line);
-            if (open && bullet.children.length) this.renderBullets(list, file, bullet.children, id, depth + 1);
+            if (open && bullet.children.length) {
+                // A lone tag is only a label: the bullets under it are the entries, so they start open too.
+                const parts = splitTags(bullet.text);
+                const isLabel = depth === 0 && parts.length === 1 && parts[0].isTag;
+                this.renderBullets(list, file, bullet.children, id, isLabel ? 0 : depth + 1);
+            }
         }
         if (cut) {
             const more = list.createEl('button', { cls: 'op-cal-more', text: `${bullets.length - LIST_LIMIT} more` });

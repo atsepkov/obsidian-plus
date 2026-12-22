@@ -751,7 +751,15 @@ input[data-task="-"] {
 }
 
 .op-cal-picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4em; }
-.op-cal .op-cal-picker .op-cal-pick { min-height: 44px; border-radius: var(--radius-s); }
+.op-cal .op-cal-picker .op-cal-pick {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 44px;
+    border-radius: var(--radius-s);
+}
 .op-cal .op-cal-picker .op-cal-pick.is-empty { color: var(--text-faint); opacity: 0.6; }
 .op-cal .op-cal-picker .op-cal-pick.is-today { color: var(--text-accent); font-weight: 700; }
 

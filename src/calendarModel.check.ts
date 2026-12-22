@@ -2,7 +2,7 @@
 import { strict as assert } from 'assert';
 import * as momentModule from 'moment';
 import {
-    addDays, addMonths, fillTemplate, MAX_DOTS, monthGrid, nearestDay, shiftDayByMonths, splitTags, summarizeNote, tagMatches,
+    addDays, addMonths, fillTemplate, MAX_DOTS, monthGrid, nearestDay, rankByDays, shiftDayByMonths, splitTags, summarizeNote, tagMatches,
 } from './calendarModel';
 
 // The bundler resolves moment to either a namespace or the function itself.
@@ -46,7 +46,7 @@ assert.equal(nearestDay(days, '2026-01-01', 1), '2026-12-09');
 assert.ok(tagMatches('#Work/deep', '#work'));
 assert.ok(!tagMatches('#workout', '#work'));
 
-// Nested tags count toward the outermost one, and a naked tag lists its children.
+// Nested tags count toward the outermost one, and a naked tag keeps its children under it.
 const nested = summarizeNote([
     '- #small one',
     '- #big',
@@ -55,7 +55,10 @@ const nested = summarizeNote([
     '\t- second entry',
 ].join('\n'));
 assert.deepEqual(nested.map(t => t.tag), ['#big', '#small']);
-assert.deepEqual(nested[0].bullets, [
+assert.equal(nested[1].bullets[0].text, '#small one');
+assert.equal(nested[0].bullets.length, 1);
+assert.equal(nested[0].bullets[0].text, '#big');
+assert.deepEqual(nested[0].bullets[0].children, [
     {
         line: 2,
         text: '#claude investigate the calendar',
@@ -85,7 +88,7 @@ assert.deepEqual(summarizeNote('- plain\n\t- #x hello').map(t => t.tag), ['#x'])
 assert.equal(summarizeNote('- #x hello\n# Heading\n  stray text')[0].size, '#x hello'.length);
 
 // Stitch links and emphasis are dropped from the text shown in the sidebar.
-assert.equal(summarizeNote('- #x [[2026-01-01#^abc|‹]] *#meeting Big plan* 2*3')[0].bullets[0].text, '#meeting Big plan 2*3');
+assert.equal(summarizeNote('- #x [[2026-01-01#^abc|‹]] *#meeting Big plan* 2*3')[0].bullets[0].text, '#x  #meeting Big plan 2*3');
 
 // Links, URLs and embeds add no size.
 const plain = summarizeNote('- #x see')[0].size;
@@ -100,6 +103,13 @@ assert.deepEqual(summarizeNote('```\n- #x\n```\n- #z hi').map(t => t.tag), ['#z'
 // Ranking feeds the dots, which are capped.
 const many = summarizeNote(['a', 'bb', 'ccc', 'dddd', 'eeeee'].map(t => `- #${t}`).join('\n'));
 assert.deepEqual(many.slice(0, MAX_DOTS).map(t => t.tag), ['#eeeee', '#dddd', '#ccc', '#bb']);
+
+// A month ranks by days, not by volume; writing breaks ties and one-day tags drop out.
+const month = ['- #a x\n- #b xxxx', '- #A x\n- #b xxxx', '- #a x\n- #once a very long entry', '- #c x', '- #c x']
+    .map(summarizeNote);
+assert.deepEqual(rankByDays(month), [{ tag: '#a', days: 3 }, { tag: '#b', days: 2 }, { tag: '#c', days: 2 }]);
+assert.deepEqual(rankByDays([summarizeNote('- #once x')]), [{ tag: '#once', days: 1 }]);
+assert.deepEqual(rankByDays([]), []);
 
 // Core placeholders are filled; Templater's own syntax is left for Templater.
 assert.equal(

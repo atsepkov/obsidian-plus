@@ -21,6 +21,7 @@ export interface DayTag {
     tag: string;
     /** characters of text on the tagged bullets and everything nested under them */
     size: number;
+    /** the tagged bullets as written, tag included */
     bullets: CalendarBullet[];
 }
 
@@ -128,7 +129,7 @@ function displayText(text: string): string {
 
 /**
  * Lists a bullet and returns where its children belong. A bullet with nothing to show, such
- * as a lone tag or an image, is skipped and its children take its place.
+ * as an image, is skipped and its children take its place.
  */
 function addBullet(into: CalendarBullet[], line: number, body: string): CalendarBullet[] {
     const text = displayText(body);
@@ -215,11 +216,30 @@ export function summarizeNote(text: string): DayTag[] {
         if (!found.has(key)) found.set(key, { tag, size: 0, bullets: [] });
         const entry = found.get(key);
         entry.size += contentLength(body);
-        stack.push({ indent, key, into: addBullet(entry.bullets, line, body.replace(tag, '')) });
+        stack.push({ indent, key, into: addBullet(entry.bullets, line, body) });
     });
 
     // Array sort is stable, so equal sizes keep the note's order.
     return [...found.values()].sort((a, b) => b.size - a.size);
+}
+
+/**
+ * Ranks tags by the number of days they appear on, most first; the amount written breaks ties.
+ * One-day tags are dropped when any tag lasted longer, so they don't pad out the ranking.
+ */
+export function rankByDays(days: DayTag[][]): { tag: string; days: number }[] {
+    const found = new Map<string, { tag: string; days: number; size: number }>();
+    for (const tags of days) {
+        for (const { tag, size } of tags) {
+            const key = tag.toLowerCase();
+            const entry = found.get(key) ?? { tag, days: 0, size: 0 };
+            entry.days++;
+            entry.size += size;
+            found.set(key, entry);
+        }
+    }
+    const ranked = [...found.values()].sort((a, b) => b.days - a.days || b.size - a.size);
+    return (ranked[0]?.days > 1 ? ranked.filter(t => t.days > 1) : ranked).map(({ tag, days }) => ({ tag, days }));
 }
 
 /** Fills the placeholders Obsidian's core templates support, using the note's own date. */
