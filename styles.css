@@ -724,14 +724,15 @@ input[data-task="-"] {
     align-items: center;
     justify-content: center;
     gap: 3px;
-    min-height: 2.5em;
+    min-height: 3.1em;
     border: 1px solid transparent;
     border-radius: var(--radius-s);
-    font-variant-numeric: tabular-nums;
+    font-size: 0.8em;
+    font-weight: var(--font-normal, 400);
 }
 .is-mobile .op-cal .op-cal-grid .op-cal-cell { min-height: 44px; }
 .op-cal .op-cal-grid .op-cal-cell.is-outside { opacity: 0.35; }
-.op-cal .op-cal-grid .op-cal-cell.is-today { color: var(--text-accent); font-weight: 700; }
+.op-cal .op-cal-grid .op-cal-cell.is-today { color: var(--text-accent); }
 .op-cal .op-cal-grid .op-cal-cell.is-selected { border-color: var(--interactive-accent); }
 .op-cal .op-cal-grid .op-cal-cell.is-match { background: var(--background-modifier-active-hover); }
 .op-cal .op-cal-grid .op-cal-cell.is-filtered-out { opacity: 0.25; }

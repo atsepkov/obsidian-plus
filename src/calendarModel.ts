@@ -139,6 +139,26 @@ function addBullet(into: CalendarBullet[], line: number, body: string): Calendar
     return bullet.children;
 }
 
+/** Text this short is shown whole, and a comma this early leaves too little to stand on its own. */
+const SHORT_TEXT = 40;
+const MIN_LEAD = 20;
+
+/** Cuts a long bullet at its first useful comma, skipping those in brackets, code and numbers. */
+export function shorten(text: string): string {
+    if (text.length <= SHORT_TEXT) return text;
+    let depth = 0;
+    let inCode = false;
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (char === '`') inCode = !inCode;
+        else if (inCode) continue;
+        else if (char === '(' || char === '[') depth++;
+        else if (char === ')' || char === ']') depth = Math.max(0, depth - 1);
+        else if (char === ',' && !depth && i >= MIN_LEAD && /\s/.test(text[i + 1] ?? '')) return `${text.slice(0, i)}…`;
+    }
+    return text;
+}
+
 /** Splits text into plain runs and tags, so tags can be drawn as pills. Code is left alone. */
 export function splitTags(text: string): { text: string; isTag: boolean }[] {
     const parts: { text: string; isTag: boolean }[] = [];

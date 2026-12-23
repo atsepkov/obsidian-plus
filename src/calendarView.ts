@@ -9,7 +9,7 @@ import { App, debounce, FuzzySuggestModal, ItemView, Modal, Notice, Platform, se
 import type ObsidianPlus from './main';
 import {
     addDays, addMonths, CalendarBullet, DayTag, fillTemplate, MAX_DOTS, monthGrid, monthOf, nearestDay, rankByDays,
-    shiftDayByMonths, splitTags, summarizeNote, tagMatches,
+    shiftDayByMonths, shorten, splitTags, summarizeNote, tagMatches,
 } from './calendarModel';
 import { dailyNoteOptions, dailyNotesFolder, isDailyNote } from './recurrenceManager';
 import { extractDateToken, formatTargetPath } from './recurrence';
@@ -484,7 +484,9 @@ export class CalendarView extends ItemView {
                 row.createSpan({ cls: 'op-cal-marker', text: '•' });
             }
             const text = row.createDiv({ cls: 'op-cal-text', attr: { role: 'button' } });
-            for (const part of splitTags(bullet.text)) {
+            const shown = shorten(bullet.text);
+            if (shown !== bullet.text) text.setAttribute('aria-label', bullet.text);
+            for (const part of splitTags(shown)) {
                 if (part.isTag) this.pill(text, part.text);
                 else text.createSpan({ text: part.text });
             }

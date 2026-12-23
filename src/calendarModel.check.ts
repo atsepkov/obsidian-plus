@@ -2,7 +2,7 @@
 import { strict as assert } from 'assert';
 import * as momentModule from 'moment';
 import {
-    addDays, addMonths, fillTemplate, MAX_DOTS, monthGrid, nearestDay, rankByDays, shiftDayByMonths, splitTags, summarizeNote, tagMatches,
+    addDays, addMonths, fillTemplate, MAX_DOTS, monthGrid, nearestDay, rankByDays, shiftDayByMonths, shorten, splitTags, summarizeNote, tagMatches,
 } from './calendarModel';
 
 // The bundler resolves moment to either a namespace or the function itself.
@@ -77,6 +77,15 @@ assert.deepEqual(splitTags('#a and #b/c, `#no` #12'), [
     { text: '#b/c', isTag: true },
     { text: ', `#no` #12', isTag: false },
 ]);
+
+// Long bullets stop at the first comma that leaves enough to read.
+assert.equal(shorten('there is a use case for K3 to hire K2, perhaps via policy layer'), 'there is a use case for K3 to hire K2…');
+assert.equal(shorten('speed, population growth'), 'speed, population growth');
+assert.equal(shorten('speed, population growth and the rest, then more of it'), 'speed, population growth and the rest…');
+assert.equal(shorten('the total cost comes to $12,500 (parts, labor) for the roof, before tax'),
+    'the total cost comes to $12,500 (parts, labor) for the roof…');
+assert.equal(shorten('call the function `render(a, b)` before anything else happens'),
+    'call the function `render(a, b)` before anything else happens');
 
 // The same tag adds up across the note, ignoring case; first tag on a bullet wins.
 const repeated = summarizeNote('- #a xxxx #b\n- #c yyyyyyyyyyyyyyy\n\n## More\n- #A xxxxxxxxxxxxxxxxxxxxxx');
