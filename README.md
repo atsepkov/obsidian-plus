@@ -178,10 +178,40 @@ session ends, and `op-claude-prune` clears out session folders past a retention 
 A bullet with no mapped project tag is left unchecked, with the list of configured tags written
 into the note as a child. The spawner never guesses a directory.
 
-Sessions start in plan mode, with the bullet's subtree as the first prompt. Each one gets a folder
-note at `<vault>/Sessions/<id>/<id>.md`, which records the resume command and transcript
-path. To have a short summary appended to that note's `## Log` when the session compacts or ends,
-add `op-claude-summarize` as a Claude Code hook in `~/.claude/settings.json`. It finds the vault through `OP_VAULT`, which the spawner sets on every
+Other tags can reuse the spawner by adding optional fields to the handoff:
+
+| field | effect |
+|---|---|
+| `tag` | the bullet's tag without `#` (default `claude`), used to find the bullet in the note |
+| `dir` | working directory, vault-relative (`.` is the vault root). Skips the `projects.conf` lookup |
+| `fallbackDir` | like `dir`, but only used when no tag on the bullet or its ancestors is in `projects.conf`. Lets a notebook work before any projects are mapped |
+| `prompt` | vault-relative note used as the prompt preamble instead of the built-in one. `{{id}}`, `{{notePath}}`, `{{taskLine}}`, `{{tag}}`, `{{project}}`, `{{parentTags}}`, `{{sessionDir}}`, `{{vault}}` (absolute vault path), `{{dir}}` (the session's working directory) and `{{today}}` are filled in |
+| `watch` | `false` skips `op-claude-watch`, so the checkbox only moves when you click it |
+| `addDirs` | extra directories, comma-separated (vault-relative, `~` or absolute), passed as `--add-dir`. Claude Code also loads the `.claude/skills` in them, so a session in the vault can use a repo's project skills. Missing directories are skipped, and resuming from `▶ open` passes the same ones |
+| `mode` | Claude Code `--permission-mode` (default `plan`), e.g. `default` for a task that should start working straight away |
+
+For example, a `#blog` tag with `statusCycle: [ ] > [/] > [x]` can spawn a drafting session in the
+vault on `onInProgress` (`tag: blog`, `dir: .`, `prompt: <brief note>`, `watch: false`) and keep
+its publishing actions on `onDone`. With `watch: false`, ending the session doesn't mark the post
+done without publishing it.
+
+Only user-level skills (`~/.claude/skills`, plugins) and the working directory's `.claude/skills` are
+visible to a session. If the prompt note relies on a repo's project skills (e.g. a blog repo's
+`/blog-editor`) while the session runs in the vault, add that repo to `addDirs`. A `#review` tag
+can go the other way: run in the PR's repo through `projects.conf`, with `addDirs: .` so the
+session can write its review note into the vault at `{{vault}}`.
+
+For code work, `#bug` and `#feature` tags can keep the `projects.conf` lookup (no `dir`) and differ only
+in their brief: `tag: bug`, `prompt: <bug brief>` asks for a failing test before the fix, and
+`tag: feature`, `prompt: <feature brief>` asks for an agreed design with diagrams before any code. Give
+both `addDirs: .` so they can save notes in the vault, and `watch: false` because a session ending
+doesn't mean the work is done.
+
+Sessions start in plan mode (unless the handoff sets `mode`), with the bullet's subtree as the first
+prompt. Each one gets a folder note at `<vault>/Sessions/<id>/<id>.md`, which records the resume
+command and transcript path. To have a short summary appended to that note's `## Log` when the
+session compacts or ends, add `op-claude-summarize` as a Claude Code hook in
+`~/.claude/settings.json`. It finds the vault through `OP_VAULT`, which the spawner sets on every
 window it opens, and exits silently for sessions it did not spawn. It also needs `timeout`, which
 on macOS comes from `brew install coreutils`:
 

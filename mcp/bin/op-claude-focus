@@ -83,7 +83,10 @@ fi
 if [ -z "$IDX" ]; then
   if [ -n "$UUID" ] && [ -n "$DIR" ] && [ -d "$DIR" ]; then
     if [ -n "$DESC" ]; then WNAME="$WINDOW: $DESC"; else WNAME="$WINDOW"; fi
-    tmux new-window -t "$TMUX_SESSION" -n "$WNAME" -c "$DIR" -e "OP_VAULT=${OP_VAULT:-$PWD}" "$CLAUDE_BIN --resume '$UUID'; exec \$SHELL"
+    # Extra flags op-claude-spawn saved for this session (--add-dir, so the same skills load).
+    ARGS=""
+    [[ "$UUID" =~ ^[0-9a-f-]+$ ]] && ARGS=$(cat "$HOME/.cache/op-claude/$UUID.args" 2>/dev/null || true)
+    tmux new-window -t "$TMUX_SESSION" -n "$WNAME" -c "$DIR" -e "OP_VAULT=${OP_VAULT:-$PWD}" "$CLAUDE_BIN --resume '$UUID'$ARGS; exec \$SHELL"
     IDX="$(win_idx "$WINDOW")"
   else
     echo "op-claude-focus: window '$WINDOW' not live and no resume info (uuid/dir)"; exit 1
