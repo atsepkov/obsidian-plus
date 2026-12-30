@@ -26,7 +26,9 @@ set -euo pipefail
 
 # Obsidian's shell action runs with a minimal launchd PATH; prepend the usual bin dirs
 # so tmux/open/pgrep resolve regardless of how Obsidian was launched.
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# The script's own folder comes first, so its sibling op-claude-* scripts are the same version.
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+export PATH="$SELF_DIR:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 TMUX_SESSION="${OP_TMUX_SESSION:-obsidian-plus}"
 WINDOW="${1:-}"   # short handle, e.g. c1337

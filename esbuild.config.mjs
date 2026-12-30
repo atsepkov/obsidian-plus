@@ -1,6 +1,28 @@
 import esbuild from "esbuild";
 import process from "process";
 import builtins from "builtin-modules";
+import fs from "fs";
+import path from "path";
+
+// The op-claude helper scripts (mcp/bin) are bundled as text; the plugin writes them into
+// <vault>/.bin on load. See src/scriptInstall.ts.
+const SCRIPT_DIR = "mcp/bin";
+const bundledScripts = {
+	name: "bundled-scripts",
+	setup(build) {
+		build.onResolve({ filter: /^bundled-scripts$/ }, () => ({ path: "bundled-scripts", namespace: "bundled-scripts" }));
+		build.onLoad({ filter: /.*/, namespace: "bundled-scripts" }, () => {
+			const files = fs.readdirSync(SCRIPT_DIR).filter((f) => !f.startsWith(".")).sort();
+			const scripts = Object.fromEntries(files.map((f) => [f, fs.readFileSync(path.join(SCRIPT_DIR, f), "utf8")]));
+			return {
+				contents: JSON.stringify(scripts),
+				loader: "json",
+				watchFiles: files.map((f) => path.resolve(SCRIPT_DIR, f)),
+				watchDirs: [path.resolve(SCRIPT_DIR)],
+			};
+		});
+	},
+};
 
 const banner =
 `/*
@@ -9,6 +31,35 @@ if you want to view the source, please visit the github repository of this plugi
 */
 `;
 
+// After each build, copy the plugin into the vaults that should run it. A vault's plugin folder
+// has to hold real files: Obsidian Sync does not carry a folder that is a symlink to this repo.
+// Folders come from OP_PLUGIN_DIRS (colon-separated) or .install-dirs (one per line, gitignored).
+const installDirs = (process.env.OP_PLUGIN_DIRS ?? "").split(":")
+	.concat(fs.existsSync(".install-dirs") ? fs.readFileSync(".install-dirs", "utf8").split("\n") : [])
+	.map((d) => d.trim()).filter((d) => d && !d.startsWith("#"))
+	.map((d) => d.replace(/^~(?=\/)/, process.env.HOME ?? "~"));
+const installToVaults = {
+	name: "install-to-vaults",
+	setup(build) {
+		build.onEnd((result) => {
+			if (result.errors.length) return;
+			for (const dir of installDirs) {
+				try {
+					if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+						console.warn(`install: ${dir} is a symlink, skipped (make it a real folder so Sync carries it)`);
+						continue;
+					}
+					fs.mkdirSync(dir, { recursive: true });
+					for (const f of ["main.js", "manifest.json", "styles.css"]) fs.copyFileSync(f, path.join(dir, f));
+					console.log(`install: ${dir}`);
+				} catch (e) {
+					console.warn(`install: ${dir} failed: ${e.message}`);
+				}
+			}
+		});
+	},
+};
+
 const prod = (process.argv[2] === "production");
 
 const context = await esbuild.context({
@@ -16,6 +67,7 @@ const context = await esbuild.context({
 		js: banner,
 	},
 	entryPoints: ["src/main.ts"],
+	plugins: [bundledScripts, installToVaults],
 	bundle: true,
 	external: [
 		"obsidian",

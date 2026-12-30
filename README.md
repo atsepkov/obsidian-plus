@@ -103,30 +103,33 @@ You can combine these flags with regular keywords, and the fuzzy finder will tri
 ### Spawning a Claude Code session from a bullet
 
 The helper scripts in `mcp/bin/` launch a `claude` session in tmux from a tagged bullet, so a
-task brief written as an outline becomes a running session. Symlink them onto your `PATH`:
+task brief written as an outline becomes a running session. They ship inside the plugin: the
+build bundles them into `main.js`, and on desktop the plugin writes them into `<vault>/.bin/` as
+real executable files each time it loads, replacing any copy that differs. A vault therefore gets
+the scripts, at the plugin's own version, on every machine the plugin reaches. No checkout of this
+repo and no symlinks are needed, and a script edited in `.bin/` is overwritten on the next load
+(edit `mcp/bin/` and rebuild instead).
 
-```sh
-ln -s "$PWD/mcp/bin/op-claude-spawn" ~/.local/bin/
-ln -s "$PWD/mcp/bin/op-claude-focus" ~/.local/bin/
-ln -s "$PWD/mcp/bin/op-claude-watch" ~/.local/bin/
-```
-
-They need `tmux`, `jq`, `python3` and `claude` on `PATH`. Then map your project tags to local
-directories, which is the one piece of required configuration:
+They need `tmux`, `jq`, `python3` and `claude` on `PATH`. The one piece of per-machine
+configuration is the map from your project tags to local directories:
 
 ```sh
 mkdir -p ~/.config/op-claude
-cp mcp/config/projects.conf.example ~/.config/op-claude/projects.conf
-$EDITOR ~/.config/op-claude/projects.conf
+$EDITOR ~/.config/op-claude/projects.conf   # see mcp/config/projects.conf.example
 ```
 
-The plugin runs the spawner and the `▶ open` handler as `.bin/<script>` from the vault root, so
-the vault needs the same symlinks under `.bin/` (and a `config/` folder for the handoff file):
+The plugin runs the spawner and the `▶ open` handler as `.bin/<script>` from the vault root. The
+handoff file is written to `config/` in the vault.
+
+Obsidian Sync only delivers the plugin when the vault's `.obsidian/plugins/obsidian-plus/` is a
+real folder (a symlink to a checkout is not synced) and **Installed community plugins** is turned
+on in the Sync settings of each device. To have the build copy `main.js`, `manifest.json` and
+`styles.css` into your vaults, list their plugin folders in `.install-dirs` (one per line,
+gitignored) or in `OP_PLUGIN_DIRS`:
 
 ```sh
-VAULT=~/path/to/vault
-mkdir -p "$VAULT/.bin" "$VAULT/config"
-ln -s "$PWD/mcp/bin/op-claude-spawn" "$PWD/mcp/bin/op-claude-focus" "$PWD/mcp/bin/op-claude-watch" "$VAULT/.bin/"
+echo '~/path/to/vault/.obsidian/plugins/obsidian-plus' >> .install-dirs
+node esbuild.config.mjs production
 ```
 
 Then add the `#claude` trigger to your tag config file (the plugin's "tag list file" setting, e.g.
@@ -217,8 +220,8 @@ on macOS comes from `brew install coreutils`:
 
 ```json
 "hooks": {
-  "PreCompact": [{ "hooks": [{ "type": "command", "command": "bash /path/to/obsidian-plus/mcp/bin/op-claude-summarize", "timeout": 15 }] }],
-  "SessionEnd": [{ "hooks": [{ "type": "command", "command": "bash /path/to/obsidian-plus/mcp/bin/op-claude-summarize", "timeout": 15 }] }]
+  "PreCompact": [{ "hooks": [{ "type": "command", "command": "bash /path/to/vault/.bin/op-claude-summarize", "timeout": 15 }] }],
+  "SessionEnd": [{ "hooks": [{ "type": "command", "command": "bash /path/to/vault/.bin/op-claude-summarize", "timeout": 15 }] }]
 }
 ```
 

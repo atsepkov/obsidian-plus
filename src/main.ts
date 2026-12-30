@@ -3,6 +3,8 @@ import {
         MarkdownRenderChild,
         Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf, setIcon, Platform
 } from 'obsidian';
+import { installScripts } from './scriptInstall';
+import bundledScripts from 'bundled-scripts';
 import { EditorView, Decoration, DecorationSet, ViewUpdate, ViewPlugin, WidgetType } from "@codemirror/view";
 import { TaskManager } from './taskManager';
 import { TagQuery } from './tagQuery';
@@ -384,6 +386,20 @@ export default class ObsidianPlus extends Plugin {
 
 		// Dynamic boards: render board bullets (### Boards tags) in Reading view.
 		this.registerMarkdownPostProcessor((el, ctx) => this.renderBoardsInReadingView(el, ctx));
+
+		// The op-claude scripts ship inside main.js; keep <vault>/.bin in step with this build.
+		if (Platform.isDesktopApp) {
+			try {
+				const adapter = this.app.vault.adapter as any;
+				const base = typeof adapter?.getBasePath === 'function' ? adapter.getBasePath() : adapter?.basePath;
+				if (base) {
+					const written = installScripts(bundledScripts, require('path').join(base, '.bin'));
+					if (written.length) console.log(`obsidian-plus: wrote .bin/${written.join(', .bin/')}`);
+				}
+			} catch (e: any) {
+				console.warn('obsidian-plus: could not write the op-claude scripts into .bin', e);
+			}
+		}
 
 		// Click-to-focus for spawned claude sessions: the #claude bullet carries a
 		// [▶ open](obsidian://op-claude-focus?w=c<id>&s=<uuid>&d=<dir>&t=<desc>) link. Clicking it

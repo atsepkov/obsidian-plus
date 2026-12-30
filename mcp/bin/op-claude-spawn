@@ -29,7 +29,9 @@ set -euo pipefail
 # When invoked by Obsidian's shell action, PATH is the minimal launchd default
 # (/usr/bin:/bin:/usr/sbin:/sbin) — so tmux (homebrew), claude (~/.local/bin) etc. won't
 # resolve. Prepend the usual locations so the script works regardless of how Obsidian launched.
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# The script's own folder comes first, so its sibling op-claude-* scripts are the same version.
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+export PATH="$SELF_DIR:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 TMUX_SESSION="${OP_TMUX_SESSION:-obsidian-plus}"
 CONF="${OP_CLAUDE_CONF:-$HOME/.config/op-claude/projects.conf}"

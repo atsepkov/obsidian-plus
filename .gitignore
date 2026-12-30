@@ -24,3 +24,6 @@ dist/
 # Exclude macOS Finder (System Explorer) View States
 .DS_Store
 .aider*
+
+# Local list of vault plugin folders the build installs into
+.install-dirs
